@@ -101,3 +101,14 @@ CREATE TABLE recommendations (
   reason TEXT,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- User Roadmaps table
+CREATE TABLE user_roadmaps (
+  id BIGINT PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  user_id BIGINT REFERENCES users(id) UNIQUE,
+  roadmap_data JSONB NOT NULL,
+  goal TEXT,
+  available_time TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);

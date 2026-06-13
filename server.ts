@@ -9,7 +9,6 @@ import axios from "axios";
 import { createClient } from "@supabase/supabase-js";
 import { VM } from "vm2"; // I should check if vm2 is available, if not use 'vm'
 import { performance } from "perf_hooks";
-import { GoogleGenAI } from "@google/genai";
 import fs from "fs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -457,10 +456,10 @@ async function startServer() {
   });
 
   // News endpoints
-  app.get("/api/news", async (req, res) => {
+  app.get("/api/news", async (req: any, res) => {
     const { data, error } = await supabase
       .from('problems')
-      .select('id, title, description')
+      .select('id, title, description, sample_input')
       .eq('topic', 'NEWS_UPDATE')
       .order('id', { ascending: false });
     
@@ -468,7 +467,24 @@ async function startServer() {
       console.error("[NEWS] Fetch error:", error);
       return res.status(500).json({ error: error.message });
     }
-    res.json(data || []);
+    
+    // We send back parsed metadata
+    const formattedData = data?.map((item: any) => {
+      let meta = { createdAt: new Date().toISOString(), reactions: { '👍': 0, '❤️': 0, '🔥': 0 }, reactedBy: {} };
+      try {
+        if (item.sample_input && item.sample_input !== 'N/A') {
+          meta = { ...meta, ...JSON.parse(item.sample_input) };
+        }
+      } catch(e) {}
+      return {
+        id: item.id,
+        title: item.title,
+        description: item.description,
+        metadata: meta
+      };
+    });
+    
+    res.json(formattedData || []);
   });
 
   app.post("/api/admin/news", auth, async (req: any, res) => {
@@ -480,6 +496,12 @@ async function startServer() {
     const { title, content } = req.body;
     if (!title || !content) return res.status(400).json({ error: "Title and content required" });
 
+    const meta = {
+      createdAt: new Date().toISOString(),
+      reactions: { '👍': 0, '❤️': 0, '🔥': 0 },
+      reactedBy: {} // To store who reacted: { "emoji": [userId1, userId2] }
+    };
+
     const { data, error } = await supabase.from('problems').insert([{
       title,
       description: content,
@@ -489,13 +511,58 @@ async function startServer() {
       memory_limit: 256,
       input_format: 'N/A',
       output_format: 'N/A',
-      sample_input: 'N/A',
+      sample_input: JSON.stringify(meta),
       sample_output: 'N/A',
       created_by: req.userId
     }]).select();
 
     if (error) return res.status(500).json({ error: error.message });
     res.json(data[0]);
+  });
+
+  app.post("/api/news/:id/reaction", auth, async (req: any, res) => {
+    const { id } = req.params;
+    const { emoji } = req.body;
+    const userId = req.userId;
+
+    const { data: problem, error: fetchErr } = await supabase
+      .from('problems')
+      .select('sample_input')
+      .eq('id', id)
+      .eq('topic', 'NEWS_UPDATE')
+      .single();
+
+    if (fetchErr || !problem) return res.status(404).json({ error: "News not found" });
+
+    let meta = { createdAt: new Date().toISOString(), reactions: { '👍': 0, '❤️': 0, '🔥': 0 }, reactedBy: {} as Record<string, string[]> };
+    try {
+      if (problem.sample_input && problem.sample_input !== 'N/A') {
+        meta = { ...meta, ...JSON.parse(problem.sample_input) };
+      }
+    } catch(e) {}
+
+    if (!meta.reactedBy) meta.reactedBy = {};
+    if (!meta.reactedBy[emoji]) meta.reactedBy[emoji] = [];
+    if (!meta.reactions[emoji]) meta.reactions[emoji] = 0;
+
+    const hasReacted = meta.reactedBy[emoji].includes(userId);
+    
+    if (hasReacted) {
+      meta.reactedBy[emoji] = meta.reactedBy[emoji].filter((uid: string) => uid !== userId);
+      meta.reactions[emoji] = Math.max(0, meta.reactions[emoji] - 1);
+    } else {
+      meta.reactedBy[emoji].push(userId);
+      meta.reactions[emoji] += 1;
+    }
+
+    const { error: updateErr } = await supabase
+      .from('problems')
+      .update({ sample_input: JSON.stringify(meta) })
+      .eq('id', id);
+
+    if (updateErr) return res.status(500).json({ error: updateErr.message });
+    
+    res.json({ success: true, metadata: meta });
   });
 
   app.delete("/api/admin/news/:id", auth, async (req: any, res) => {
@@ -594,6 +661,83 @@ async function startServer() {
     } catch (err: any) {
       console.error("[IMPORT] Unexpected error during import:", err);
       res.status(500).json({ error: err.message || "Internal server error during import" });
+    }
+  });
+
+  app.get("/api/admin/problems-with-tests", auth, async (req: any, res) => {
+    const { data: user } = await supabase.from('users').select('role').eq('id', req.userId).single();
+    if (user?.role !== 'teacher') return res.status(403).json({ error: "Access denied" });
+
+    const { data: problems, error: pError } = await supabase.from('problems').select('id, title, topic').neq('topic', 'NEWS_UPDATE');
+    if (pError) return res.status(500).json({ error: pError.message });
+
+    const { data: testCases, error: tError } = await supabase.from('test_cases').select('id, problem_id');
+    if (tError) return res.status(500).json({ error: tError.message });
+
+    const counts: Record<number, number> = {};
+    testCases?.forEach(tc => counts[tc.problem_id] = (counts[tc.problem_id] || 0) + 1);
+
+    res.json(problems?.map(p => ({ ...p, test_cases_count: counts[p.id] || 0 })) || []);
+  });
+
+  app.get("/api/admin/problems/:id/tests", auth, async (req: any, res) => {
+    const { data: user } = await supabase.from('users').select('role').eq('id', req.userId).single();
+    if (user?.role !== 'teacher') return res.status(403).json({ error: "Access denied" });
+
+    const { data, error } = await supabase.from('test_cases').select('*').eq('problem_id', req.params.id).order('id', { ascending: true });
+    if (error) return res.status(500).json({ error: error.message });
+    res.json(data);
+  });
+
+  app.post("/api/admin/problems/:id/tests", auth, async (req: any, res) => {
+    const { data: user } = await supabase.from('users').select('role').eq('id', req.userId).single();
+    if (user?.role !== 'teacher') return res.status(403).json({ error: "Access denied" });
+
+    let { input, expected_output, is_sample } = req.body;
+    // ensure strings
+    input = String(input);
+    expected_output = String(expected_output);
+    is_sample = Boolean(is_sample);
+
+    const { data, error } = await supabase.from('test_cases').insert([{ problem_id: req.params.id, input, expected_output, is_sample }]).select().single();
+    if (error) return res.status(500).json({ error: error.message });
+    res.json(data);
+  });
+
+  app.delete("/api/admin/tests/:id", auth, async (req: any, res) => {
+    const { data: user } = await supabase.from('users').select('role').eq('id', req.userId).single();
+    if (user?.role !== 'teacher') return res.status(403).json({ error: "Access denied" });
+
+    const { error } = await supabase.from('test_cases').delete().eq('id', req.params.id);
+    if (error) return res.status(500).json({ error: error.message });
+    res.json({ success: true });
+  });
+
+  app.post("/api/admin/problems/:id/generate-tests", auth, async (req: any, res) => {
+    const { data: user } = await supabase.from('users').select('role').eq('id', req.userId).single();
+    if (user?.role !== 'teacher') return res.status(403).json({ error: "Access denied" });
+
+    const { data: prob, error: pError } = await supabase.from('problems').select('*').eq('id', req.params.id).single();
+    if (pError || !prob) return res.status(404).json({ error: "Problem not found" });
+
+    try {
+      const generatedTests = req.body.tests || [];
+      if (!Array.isArray(generatedTests)) throw new Error("Invalid format from frontend");
+
+      const inserts = generatedTests.map((t: any) => ({
+        problem_id: prob.id,
+        input: String(t.input),
+        expected_output: String(t.expected_output),
+        is_sample: false
+      }));
+
+      const { error: insError } = await supabase.from('test_cases').insert(inserts);
+      if (insError) throw insError;
+
+      res.json({ success: true, count: inserts.length });
+    } catch(err: any) {
+      console.error("[GENERATE] Error:", err);
+      res.status(500).json({ error: err.message });
     }
   });
 
@@ -886,6 +1030,59 @@ async function startServer() {
     
     if (error) return res.status(500).json({ error: error.message });
     res.json(data);
+  });
+
+  app.get("/api/user/roadmap", auth, async (req: any, res) => {
+    const { data, error } = await supabase
+      .from('user_roadmaps')
+      .select('*')
+      .eq('user_id', req.userId)
+      .maybeSingle();
+    
+    if (error) return res.status(500).json({ error: error.message });
+    res.json(data);
+  });
+
+  app.post("/api/user/roadmap", auth, async (req: any, res) => {
+    const { roadmap_data, goal, available_time } = req.body;
+    
+    // Check if exists
+    const { data: existing, error: fetchError } = await supabase
+      .from('user_roadmaps')
+      .select('id')
+      .eq('user_id', req.userId)
+      .maybeSingle();
+    
+    if (fetchError) return res.status(500).json({ error: fetchError.message });
+
+    if (existing) {
+      const { data, error } = await supabase
+        .from('user_roadmaps')
+        .update({
+          roadmap_data,
+          goal,
+          available_time,
+          updated_at: new Date()
+        })
+        .eq('user_id', req.userId)
+        .select()
+        .single();
+      if (error) return res.status(500).json({ error: error.message });
+      res.json(data);
+    } else {
+      const { data, error } = await supabase
+        .from('user_roadmaps')
+        .insert([{
+          user_id: req.userId,
+          roadmap_data,
+          goal,
+          available_time
+        }])
+        .select()
+        .single();
+      if (error) return res.status(500).json({ error: error.message });
+      res.json(data);
+    }
   });
 
   app.get("/api/recommendations", auth, async (req: any, res) => {

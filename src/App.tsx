@@ -34,7 +34,8 @@ import {
   TrendingDown,
   BrainCircuit,
   Sparkles,
-  AlertCircle
+  AlertCircle,
+  ArrowLeft
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
@@ -60,13 +61,16 @@ import CodeMirror from '@uiw/react-codemirror';
 import { cpp } from '@codemirror/lang-cpp';
 import { python } from '@codemirror/lang-python';
 import axios from 'axios';
+import { translateProblems, generateAiAnalysis } from './services/geminiService';
 axios.defaults.withCredentials = true;
 import { ActivityCalendar } from 'react-activity-calendar';
-import { GoogleGenAI } from "@google/genai";
 import Markdown from 'react-markdown';
 import { problemTranslations } from './data/problemTranslations';
 
 import { TheoryPage } from './pages/TheoryPage';
+import { theoryTopics as theoryTopicsRu } from './data/theoryData';
+import { TestCasesAdmin } from './components/TestCasesAdmin';
+import { AIMentor } from './components/AIMentor';
 
 // --- Types ---
 interface User {
@@ -96,6 +100,7 @@ const translations: any = {
     problems: "Есептер",
     compiler: "Компилятор",
     stats: "Статистика",
+    mentor: "Траектория",
     profile: "Профиль",
     logout: "Шығу",
     welcome: "Қош келдіңіз",
@@ -196,6 +201,10 @@ const translations: any = {
     translate_all: "Барлығын аудару (AI)",
     translate_task: "Есепті аудару",
     translating: "Аудару...",
+    admin_tests: "Тест генераторы",
+    generate: "AI Генерациялау",
+    generating: "Генерациялануда...",
+    test_cases_count: "Тест саны",
     submission_history: "Шешімдер тарихы",
     no_submissions: "Сіз әлі шешім жіберген жоқсыз",
     settings: "Баптаулар",
@@ -230,6 +239,7 @@ const translations: any = {
     problems: "Задачи",
     compiler: "Компилятор",
     stats: "Статистика",
+    mentor: "Траектория",
     profile: "Профиль",
     logout: "Выйти",
     welcome: "Добро пожаловать",
@@ -330,6 +340,10 @@ const translations: any = {
     translate_all: "Перевести всё (AI)",
     translate_task: "Перевести задачу",
     translating: "Перевод...",
+    admin_tests: "Генератор тестов",
+    generate: "Сгенерировать AI",
+    generating: "Генерация...",
+    test_cases_count: "Кол-во тестов",
     submission_history: "История решений",
     no_submissions: "Вы еще не отправляли решений",
     settings: "Настройки",
@@ -364,6 +378,7 @@ const translations: any = {
     problems: "Problems",
     compiler: "Compiler",
     stats: "Statistics",
+    mentor: "Trajectory",
     profile: "Profile",
     logout: "Logout",
     welcome: "Welcome",
@@ -464,6 +479,10 @@ const translations: any = {
     translate_all: "Translate All (AI)",
     translate_task: "Translate Task",
     translating: "Translating...",
+    admin_tests: "Test Generator",
+    generate: "Generate via AI",
+    generating: "Generating...",
+    test_cases_count: "Test Cases Count",
     submission_history: "Submission History",
     no_submissions: "You haven't submitted any solutions yet",
     settings: "Settings",
@@ -544,8 +563,12 @@ const Navbar = ({ user, onLogout, activeTab, setActiveTab, lang, isCollapsed, on
         <NavItem icon={<GraduationCap size={20} />} label={t.theory} active={activeTab === 'theory'} onClick={() => setActiveTab('theory')} isCollapsed={isCollapsed} />
         <NavItem icon={<Code2 size={20} />} label={t.compiler} active={activeTab === 'compiler'} onClick={() => setActiveTab('compiler')} isCollapsed={isCollapsed} />
         <NavItem icon={<BarChart3 size={20} />} label={t.stats} active={activeTab === 'stats'} onClick={() => setActiveTab('stats')} isCollapsed={isCollapsed} />
+        <NavItem icon={<BrainCircuit size={20} />} label={t.mentor} active={activeTab === 'mentor'} onClick={() => setActiveTab('mentor')} isCollapsed={isCollapsed} />
         {user?.role === 'teacher' && (
-          <NavItem icon={<Settings size={20} />} label={t.import} active={activeTab === 'import'} onClick={() => setActiveTab('import')} isCollapsed={isCollapsed} />
+          <>
+            <NavItem icon={<Settings size={20} />} label={t.import} active={activeTab === 'import'} onClick={() => setActiveTab('import')} isCollapsed={isCollapsed} />
+            <NavItem icon={<BrainCircuit size={20} />} label={t.admin_tests} active={activeTab === 'admin_tests'} onClick={() => setActiveTab('admin_tests')} isCollapsed={isCollapsed} />
+          </>
         )}
       </div>
 
@@ -632,45 +655,9 @@ const AIAssistantWidget = ({ user, stats, recommendations, lang }: { user: User 
       setLoading(true);
       setError(null);
       try {
-        const ai = new GoogleGenAI({ apiKey: (process.env as any).GEMINI_API_KEY });
-        
-        const prompt = `You are an AI assistant for an adaptive competitive programming platform.
-Analyze the user data and return a JSON object with the following structure:
-{
-  "level": "Beginner | Intermediate | Advanced",
-  "summary": "A short, motivating 2-sentence summary of their progress.",
-  "strengths": ["Topic 1", "Topic 2"],
-  "weaknesses": ["Topic 1", "Topic 2"],
-  "study_next": "A short sentence on what to focus on next.",
-  "recommended_problems": [
-    { "title": "Problem Title", "topic": "Topic", "difficulty": "Easy|Medium|Hard", "reason": "Short reason why" }
-  ]
-}
-
-User data:
-- Name: ${user?.full_name}
-- Mastery (Topic coefficients 0-1): ${JSON.stringify(stats?.mastery)}
-- Submissions (Status counts): ${JSON.stringify(stats?.submissions)}
-- Recommended problems available: ${JSON.stringify(recommendations.map(r => ({ title: r.title, topic: r.topic, difficulty: r.difficulty })))}
-
-Algorithm:
-1. Calculate success rate and average time.
-2. For each topic: <0.5 weak, 0.5-0.7 normal, >0.7 strong.
-3. Determine level based on solved problems and accuracy.
-4. Recommend 2-3 problems from the available list that fit their level and weak topics.
-
-Please write all text values (summary, study_next, reason, topics) in ${lang === 'ru' ? 'Russian' : lang === 'kk' ? 'Kazakh' : 'English'} language. Return ONLY valid JSON.`;
-
-        const response = await ai.models.generateContent({
-          model: "gemini-3-flash-preview",
-          contents: prompt,
-          config: {
-            responseMimeType: "application/json",
-          }
-        });
-
-        const data = JSON.parse(response.text || "{}");
-        setAnalysis(data);
+        const targetLang = lang === 'ru' ? 'Russian' : lang === 'kk' ? 'Kazakh' : 'English';
+        const parsed = await generateAiAnalysis(user, stats, recommendations, targetLang);
+        setAnalysis(parsed);
       } catch (err: any) {
         console.error(err);
         setError(err.message || "An error occurred.");
@@ -858,17 +845,40 @@ const NewsWidget = ({ user, lang }: { user: User | null, lang: string }) => {
     }
   };
 
+  const handleReaction = async (id: number, emoji: string) => {
+    if (!user) return alert(lang === 'ru' ? 'Сначала войдите в систему!' : lang === 'kk' ? 'Алдымен жүйеге кіріңіз!' : 'Please login first!');
+    try {
+      const res = await axios.post(`/api/news/${id}/reaction`, { emoji });
+      setNews(news.map(n => n.id === id ? { ...n, metadata: res.data.metadata } : n));
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const formatDate = (isoString: string) => {
+    try {
+      return new Intl.DateTimeFormat(lang === 'ru' ? 'ru-RU' : lang === 'kk' ? 'kk-KZ' : 'en-US', {
+        year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit'
+      }).format(new Date(isoString));
+    } catch(e) { return isoString; }
+  };
+
   return (
     <div className="bg-[var(--bg-card)] border border-[var(--border)] p-6 rounded-2xl space-y-6">
-      <div className="flex items-center justify-between">
-        <h3 className="text-xl font-bold text-[var(--text-main)] flex items-center gap-2">
-          <Globe className="text-accent w-5 h-5" />
-          {t.news || (lang === 'ru' ? 'Новости и обновления' : lang === 'kk' ? 'Жаңалықтар мен жаңартулар' : 'News & Updates')}
-        </h3>
+      <div className="flex items-center justify-between border-b border-[var(--border)] pb-4">
+        <div>
+          <h3 className="text-xl font-bold text-[var(--text-main)] flex items-center gap-2">
+            <Globe className="text-accent w-5 h-5" />
+            {t.news || (lang === 'ru' ? 'Новости и обновления' : lang === 'kk' ? 'Жаңалықтар мен жаңартулар' : 'News & Updates')}
+          </h3>
+          <p className="text-sm text-[var(--text-muted)] mt-1">
+            {lang === 'ru' ? 'Последние события нашей платформы' : lang === 'kk' ? 'Платформамыздың соңғы оқиғалары' : 'Latest updates from our platform'}
+          </p>
+        </div>
         {user?.role === 'teacher' && (
           <button 
             onClick={() => setShowForm(!showForm)}
-            className="px-3 py-1.5 bg-accent/10 text-accent hover:bg-accent hover:text-black rounded-lg text-sm font-medium transition-colors"
+            className="px-4 py-2 bg-accent text-black font-bold rounded-xl text-sm transition-colors hover:brightness-110 flex items-center gap-2"
           >
             {showForm ? t.cancel : (t.add_news || (lang === 'ru' ? 'Добавить новость' : lang === 'kk' ? 'Жаңалық қосу' : 'Add News'))}
           </button>
@@ -876,14 +886,14 @@ const NewsWidget = ({ user, lang }: { user: User | null, lang: string }) => {
       </div>
 
       {showForm && user?.role === 'teacher' && (
-        <form onSubmit={handleAddNews} className="space-y-4 bg-[var(--bg-main)] p-4 rounded-xl border border-[var(--border)]">
+        <form onSubmit={handleAddNews} className="space-y-4 bg-[var(--bg-main)] p-5 rounded-2xl border border-[var(--border)]">
           <div>
             <input 
               type="text" 
               placeholder={t.news_title || (lang === 'ru' ? 'Заголовок' : lang === 'kk' ? 'Тақырыбы' : 'Title')}
               value={formData.title}
               onChange={e => setFormData({...formData, title: e.target.value})}
-              className="w-full bg-[var(--bg-card)] border border-[var(--border)] text-[var(--text-main)] px-4 py-2 rounded-lg focus:outline-none focus:border-accent"
+              className="w-full bg-[var(--bg-card)] border border-[var(--border)] text-[var(--text-main)] px-4 py-3 rounded-xl focus:outline-none focus:border-accent"
               required
             />
           </div>
@@ -892,41 +902,74 @@ const NewsWidget = ({ user, lang }: { user: User | null, lang: string }) => {
               placeholder={t.news_content || (lang === 'ru' ? 'Содержание' : lang === 'kk' ? 'Мазмұны' : 'Content')}
               value={formData.content}
               onChange={e => setFormData({...formData, content: e.target.value})}
-              className="w-full bg-[var(--bg-card)] border border-[var(--border)] text-[var(--text-main)] px-4 py-2 rounded-lg focus:outline-none focus:border-accent min-h-[100px]"
+              className="w-full bg-[var(--bg-card)] border border-[var(--border)] text-[var(--text-main)] px-4 py-3 rounded-xl focus:outline-none focus:border-accent min-h-[120px]"
               required
             />
           </div>
-          <button type="submit" className="w-full py-2 bg-accent text-black font-medium rounded-lg hover:bg-accent/90 transition-colors">
+          <button type="submit" className="w-full py-3 bg-accent text-black font-bold rounded-xl hover:brightness-110 transition-colors">
             {t.save}
           </button>
         </form>
       )}
 
       {loading ? (
-        <div className="flex justify-center py-8">
-          <div className="w-8 h-8 border-2 border-accent border-t-transparent rounded-full animate-spin"></div>
+        <div className="flex justify-center py-12">
+          <div className="w-10 h-10 border-2 border-accent border-t-transparent rounded-full animate-spin"></div>
         </div>
       ) : news.length > 0 ? (
-        <div className="space-y-4">
-          {news.map((item) => (
-            <div key={item.id} className="bg-[var(--bg-main)] border border-[var(--border)] p-4 rounded-xl relative group">
-              <h4 className="text-lg font-medium text-[var(--text-main)] mb-2">{item.title}</h4>
-              <p className="text-sm text-[var(--text-muted)] whitespace-pre-wrap">{item.description}</p>
-              {user?.role === 'teacher' && (
-                <button 
-                  onClick={() => handleDeleteNews(item.id)}
-                  className="absolute top-4 right-4 text-rose-500 opacity-0 group-hover:opacity-100 transition-opacity p-1 hover:bg-rose-500/10 rounded"
-                  title={t.delete || (lang === 'ru' ? 'Удалить' : lang === 'kk' ? 'Жою' : 'Delete')}
-                >
-                  <XCircle size={16} />
-                </button>
-              )}
-            </div>
-          ))}
+        <div className="space-y-6">
+          {news.map((item) => {
+            const meta = item.metadata || { createdAt: '', reactions: {} };
+            const dateStr = meta.createdAt ? formatDate(meta.createdAt) : '';
+            const reactions = meta.reactions || {};
+            const reactedBy = meta.reactedBy || {};
+
+            return (
+              <div key={item.id} className="bg-[var(--bg-main)] border border-[var(--border)] p-6 rounded-2xl relative group hover:border-[var(--border)]/80 transition-colors shadow-sm">
+                <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start mb-4 gap-2">
+                  <h4 className="text-xl font-bold text-[var(--text-main)] leading-tight">{item.title}</h4>
+                  {dateStr && <span className="text-xs text-[var(--text-muted)] font-mono whitespace-nowrap bg-[var(--bg-card)] px-3 py-1 rounded-full border border-[var(--border)]">{dateStr}</span>}
+                </div>
+                
+                <p className="text-sm text-[var(--text-main)] whitespace-pre-wrap leading-relaxed opacity-90">{item.description}</p>
+                
+                <div className="mt-6 flex items-center gap-3 pt-4 border-t border-[var(--border)]/50">
+                  {['👍', '❤️', '🔥'].map(emoji => {
+                    const hasReacted = user && reactedBy[emoji]?.includes(user.id);
+                    return (
+                      <button 
+                        key={emoji}
+                        onClick={() => handleReaction(item.id, emoji)}
+                        className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-sm font-bold transition-all shadow-sm ${
+                          hasReacted ? 'bg-accent/20 text-accent border border-accent/40 scale-105' : 'bg-[var(--bg-card)] border border-[var(--border)] hover:border-accent/40 text-[var(--text-main)] opacity-80 hover:opacity-100'
+                        }`}
+                      >
+                        <span className="text-base">{emoji}</span>
+                        <span>{reactions[emoji] || 0}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {user?.role === 'teacher' && (
+                  <button 
+                    onClick={() => handleDeleteNews(item.id)}
+                    className="absolute -top-3 -right-3 text-rose-500 opacity-0 group-hover:opacity-100 transition-all p-2 bg-[var(--bg-card)] border border-rose-500/30 shadow-lg hover:bg-rose-500 hover:text-white rounded-full scale-90 hover:scale-100"
+                    title={t.delete || (lang === 'ru' ? 'Удалить' : lang === 'kk' ? 'Жою' : 'Delete')}
+                  >
+                    <XCircle size={18} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </div>
       ) : (
-        <div className="text-center py-8 text-[var(--text-muted)]">
-          {lang === 'ru' ? 'Пока нет новостей' : lang === 'kk' ? 'Әзірге жаңалықтар жоқ' : 'No news yet'}
+        <div className="text-center py-12 bg-[var(--bg-main)] rounded-2xl border border-[var(--border)] border-dashed">
+          <Globe className="w-12 h-12 mx-auto text-[var(--text-muted)] mb-3 opacity-50" />
+          <p className="text-sm font-medium text-[var(--text-muted)]">
+            {lang === 'ru' ? 'Пока нет новостей. Загляните позже!' : lang === 'kk' ? 'Әзірге жаңалықтар жоқ. Кейінірек тексеріңіз!' : 'No news yet. Check back later!'}
+          </p>
         </div>
       )}
     </div>
@@ -1569,34 +1612,12 @@ const ProblemImport = ({ lang }: { lang: string }) => {
       const problems = JSON.parse(json);
       if (!Array.isArray(problems)) throw new Error("Expected an array of problems");
 
-      const ai = new GoogleGenAI({ apiKey: (process.env as any).GEMINI_API_KEY });
       const targetLang = lang === 'ru' ? 'Russian' : lang === 'kk' ? 'Kazakh' : 'English';
-      
-      const translatedProblems = [];
-      for (const p of problems) {
-        const prompt = `Translate the following programming problem into ${targetLang}. 
-        Return ONLY a JSON object with the following fields: title, description, input_format, output_format.
-        
-        Problem Title: ${p.title}
-        Description: ${p.description}
-        Input Format: ${p.input_format}
-        Output Format: ${p.output_format}`;
+      const translated = await translateProblems(problems, targetLang);
 
-        const response = await ai.models.generateContent({
-          model: "gemini-3-flash-preview",
-          contents: prompt,
-          config: { responseMimeType: "application/json" }
-        });
-
-        const translated = JSON.parse(response.text || '{}');
-        translatedProblems.push({
-          ...p,
-          ...translated
-        });
-      }
-      setJson(JSON.stringify(translatedProblems, null, 2));
+      setJson(JSON.stringify(translated, null, 2));
     } catch (err: any) {
-      setError("Translation failed: " + err.message);
+      setError("Translation failed: " + (err.message || 'An error occurred'));
     } finally {
       setTranslating(false);
     }
@@ -2668,6 +2689,15 @@ export default function App() {
   const [stats, setStats] = useState<any>(null);
   const [selectedProblem, setSelectedProblem] = useState<Problem | null>(null);
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (user && !localStorage.getItem(`has_seen_mentor_${user.id}`)) {
+      if (!localStorage.getItem(`roadmap_${user.id}`)) {
+        setActiveTab('mentor');
+      }
+      localStorage.setItem(`has_seen_mentor_${user.id}`, 'true');
+    }
+  }, [user]);
   const [theme, setTheme] = useState(localStorage.getItem('theme') || 'dark');
   const [lang, setLang] = useState(localStorage.getItem('lang') || 'kk');
   const [isNavbarCollapsed, setIsNavbarCollapsed] = useState(localStorage.getItem('navbarCollapsed') === 'true');
@@ -2740,7 +2770,12 @@ export default function App() {
   };
 
   const handleSolveTheoryTask = async (task: { id: string; title: string; difficulty: string }, topic: any) => {
-    let problem = problems.find(p => p.title === task.title);
+    // Find the original Russian title to use as the canonical identifier
+    const originalTopic = theoryTopicsRu.find(t => t.id === topic.id);
+    const originalTask = originalTopic?.tasks.find(t => t.id === task.id);
+    const canonicalTitle = originalTask?.title || task.title;
+
+    let problem = problems.find(p => p.title === canonicalTitle);
     
     if (!problem) {
       // Create it on the fly
@@ -2752,7 +2787,7 @@ export default function App() {
         const description = lang === 'ru' ? descRu : lang === 'kk' ? descKk : descEn;
 
         const res = await axios.post('/api/admin/import-problems', [{
-          title: task.title,
+          title: canonicalTitle,
           description: description,
           topic: topic.topicGroup,
           difficulty: task.difficulty,
@@ -2771,7 +2806,7 @@ export default function App() {
         // After import, we need to fetch the newly created problem
         const pRes = await axios.get('/api/problems');
         setProblems(pRes.data);
-        problem = pRes.data.find((p: any) => p.title === task.title);
+        problem = pRes.data.find((p: any) => p.title === canonicalTitle);
         
         if (!problem) {
           throw new Error("Problem was not created successfully.");
@@ -2841,7 +2876,7 @@ export default function App() {
   };
 
   const handleUserClick = async (userId: string) => {
-    if (userId === user?.id) {
+    if (String(userId) === String(user?.id)) {
       handleTabChange('profile');
       return;
     }
@@ -2849,9 +2884,9 @@ export default function App() {
       const res = await axios.get(`/api/user/${userId}/profile`);
       setViewedUser(res.data);
       setActiveTab('profile');
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      alert('Failed to load user profile');
+      alert(`Failed to load user profile: ${err.message} ${err.response?.data?.error || ''}`);
     }
   };
 
@@ -3030,9 +3065,19 @@ export default function App() {
                   <Stats stats={stats} lang={lang} />
                 </motion.div>
               )}
+              {activeTab === 'mentor' && (
+                <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -20 }}>
+                  <AIMentor user={user} stats={stats} lang={lang} translations={translations} />
+                </motion.div>
+              )}
               {activeTab === 'import' && user?.role === 'teacher' && (
                 <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -20 }}>
                   <ProblemImport lang={lang} />
+                </motion.div>
+              )}
+              {activeTab === 'admin_tests' && user?.role === 'teacher' && (
+                <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -20 }}>
+                  <TestCasesAdmin lang={lang} translations={translations} />
                 </motion.div>
               )}
             </AnimatePresence>
